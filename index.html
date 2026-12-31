@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Last Zone: Battle Royale</title>
+<meta name="claude:search" content="A 3D battle royale shooting game. Move with W A S D, fire with the left mouse button, use a scope with the right, and survive enemies and a shrinking zone.">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#8fc3e8;font-family:system-ui,sans-serif;color:#fff;user-select:none}
+canvas{display:block}
+#hud{position:fixed;left:16px;bottom:16px;font:700 20px system-ui;text-shadow:0 1px 3px #000}
+#top{position:fixed;top:12px;width:100%;text-align:center;font-weight:700;text-shadow:0 1px 3px #000}
+#cross{position:fixed;left:50%;top:50%;width:6px;height:6px;margin:-3px;border-radius:50%;background:#fff;box-shadow:0 0 0 1px #000}
+#scope{position:fixed;inset:0;display:none;pointer-events:none;background:radial-gradient(circle at center,transparent 34vmin,#000 35vmin)}
+#scope:before,#scope:after{content:"";position:absolute;background:#000;left:50%;top:15%;width:1px;height:70%}
+#scope:after{left:25%;top:50%;width:50%;height:1px}
+#hurt{position:fixed;inset:0;pointer-events:none;box-shadow:inset 0 0 120px red;opacity:0}
+#menu{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#14283ae0;text-align:center;padding:16px}
+h1{font-size:clamp(36px,9vw,80px);margin:0;color:#ffc83d}
+button{font:800 22px system-ui;padding:14px 40px;border:0;border-radius:6px;background:#ffc83d;color:#14283a;cursor:pointer}
+.tb{position:fixed;right:20px;width:80px;height:80px;border-radius:50%;padding:0;opacity:.8;display:none;touch-action:none}
+canvas{touch-action:none}
+</style>
+</head>
+<body>
+<div id="top"></div><div id="cross"></div><div id="scope"></div><div id="hurt"></div><div id="hud"></div>
+<button class="tb" id="fb" style="bottom:30px">Fire</button><button class="tb" id="sb" style="bottom:125px">Scope</button>
+<div id="menu"><h1 id="title">LAST ZONE</h1>
+<p id="msg">Defeat all 15 enemies and stay inside the blue zone.</p>
+<p>W forward, A left, S back, D right<br>Left click fire, right click (hold) scope<br>R reload, Esc pause. Arrow keys also turn.<br>Phone: drag left side to move, right side to look.</p>
+<button id="play">Play</button></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+let ac;
+function tone(f,t,v,type='square'){if(!ac)return;const o=ac.createOscillator(),g=ac.createGain(),n=ac.currentTime;o.type=type;o.frequency.setValueAtTime(f,n);o.frequency.exponentialRampToValueAtTime(40,n+t);g.gain.setValueAtTime(v,n);g.gain.exponentialRampToValueAtTime(.001,n+t);o.connect(g);g.connect(ac.destination);o.start();o.stop(n+t)}
+function say(text){try{speechSynthesis.cancel();speechSynthesis.speak(new SpeechSynthesisUtterance(text))}catch(e){}}
+const scene=new THREE.Scene();scene.background=new THREE.Color(0x8fc3e8);
+scene.fog=new THREE.Fog(0x8fc3e8,60,180);
+const cam=new THREE.PerspectiveCamera(75,innerWidth/innerHeight,.1,500);cam.rotation.order='YXZ';
+const ren=new THREE.WebGLRenderer({antialias:true});ren.setSize(innerWidth,innerHeight);document.body.prepend(ren.domElement);
+scene.add(new THREE.HemisphereLight(0xffffff,0x446633,1));
+function box(w,h,d,c,x,y,z,p=scene){const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),new THREE.MeshLambertMaterial({color:c}));m.position.set(x,y,z);p.add(m);return m}
+box(200,1,200,0x5f9e4a,0,-.5,0);
+let walls=[],solids=[],foes=[],hp,ammo,kills,zone,on=false,over=true,scoped=false,firing=false,cool=0,reloading=0,yaw=0,pitch=0,keys={};
+for(let i=0;i<45;i++){
+ const x=Math.random()*160-80,z=Math.random()*160-80;if(Math.hypot(x,z)<9)continue;
+ const w=2+Math.random()*5,d=2+Math.random()*5,h=2+Math.random()*4;
+ solids.push(box(w,h,d,[0xb5885a,0x9a9a9a,0xc4694f][i%3],x,h/2,z));
+ walls.push({x,z,w:w/2+.5,d:d/2+.5});
+}
+const ring=new THREE.Mesh(new THREE.CylinderGeometry(1,1,30,48,1,true),new THREE.MeshBasicMaterial({color:0x2277ff,transparent:true,opacity:.25,side:THREE.DoubleSide}));scene.add(ring);
+const gun=new THREE.Group();box(.12,.14,.7,0x222222,0,0,0,gun);box(.08,.22,.12,0x553311,0,-.15,.15,gun);
+gun.position.set(.28,-.25,-.6);cam.add(gun);scene.add(cam);
+const blocked=(x,z)=>Math.abs(x)>98||Math.abs(z)>98||walls.some(w=>Math.abs(x-w.x)<w.w&&Math.abs(z-w.z)<w.d);
+function move(o,dx,dz){if(!blocked(o.x+dx,o.z))o.x+=dx;if(!blocked(o.x,o.z+dz))o.z+=dz}
+function reset(){
+ foes.forEach(f=>scene.remove(f.g));foes=[];
+ hp=100;ammo=30;kills=0;zone=110;yaw=pitch=reloading=0;cam.position.set(0,1.7,0);
+ while(foes.length<15){
+  const x=Math.random()*150-75,z=Math.random()*150-75;if(blocked(x,z)||Math.hypot(x,z)<25)continue;
+  const g=new THREE.Group();g.position.set(x,0,z);
+  box(.8,1.2,.5,0xd63b3b,0,.9,0,g);box(.5,.5,.5,0xf1c08a,0,1.8,0,g).name='head';box(.15,.15,.8,0x222222,.5,1.1,.3,g);
+  scene.add(g);foes.push({g,hp:100,t:1+Math.random()*2});
+ }
+}
+function end(title,msg){say(title==='Victory'?'Victory! You are the last one standing':'You are eliminated');over=true;on=false;firing=false;aim(false);document.exitPointerLock&&document.exitPointerLock();$('title').textContent=title;$('msg').textContent=msg;$('play').textContent='Play again';$('menu').style.display='flex'}
+function aim(v){scoped=v;$('scope').style.display=v?'block':'none';$('cross').style.display=v?'none':'block';gun.visible=!v;cam.fov=v?28:75;cam.updateProjectionMatrix()}
+const ray=new THREE.Raycaster();
+function shoot(){
+ if(cool>0||reloading>0)return;
+ if(!ammo){reloading=1.5;say('Reloading');return}
+ ammo--;cool=.13;tone(220,.12,.15);gun.position.z=-.52;
+ const s=scoped?0:.015;
+ cam.updateMatrixWorld();scene.updateMatrixWorld();
+ ray.setFromCamera({x:(Math.random()-.5)*s,y:(Math.random()-.5)*s},cam);
+ const hit=ray.intersectObjects([...solids,...foes.map(f=>f.g)],true)[0];
+ if(!hit)return;
+ const f=foes.find(f=>hit.object.parent===f.g);
+ if(f){f.hp-=hit.object.name==='head'?100:34;if(f.hp<=0){scene.remove(f.g);foes.splice(foes.indexOf(f),1);kills++;say(hit.object.name==='head'?'Headshot!':'Enemy down');if(!foes.length)end('Victory','You are the last one standing.')}}
+}
+function sees(a,b){const d=b.clone().sub(a),n=d.length();ray.set(a,d.normalize());ray.far=n;const h=ray.intersectObjects(solids).length;ray.far=Infinity;return !h}
+$('play').onclick=()=>{
+ if(over){reset();over=false}
+ try{ac=ac||new AudioContext();ac.resume()}catch(e){}
+ say('Battle start');
+ on=true;$('menu').style.display='none';
+ try{const p=document.documentElement.requestFullscreen();p&&p.catch(()=>{})}catch(e){}
+ try{const p=ren.domElement.requestPointerLock();p&&p.catch(()=>{})}catch(e){}
+};
+function pause(){if(!on)return;on=false;firing=false;keys={};aim(false);$('title').textContent='Paused';$('msg').textContent='';$('play').textContent='Resume';$('menu').style.display='flex'}
+let locked=false;
+document.addEventListener('pointerlockchange',()=>{if(document.pointerLockElement)locked=true;else if(locked){locked=false;pause()}});
+addEventListener('keydown',e=>{keys[e.code]=1;if(e.code==='KeyR'&&ammo<30&&!reloading){reloading=1.5;say('Reloading')}if(e.code==='Escape')pause()});
+addEventListener('keyup',e=>keys[e.code]=0);
+addEventListener('mousemove',e=>{if(!on||touch)return;const s=scoped?.0008:.0022;yaw-=e.movementX*s;pitch=Math.max(-1.4,Math.min(1.4,pitch-e.movementY*s))});
+addEventListener('mousedown',e=>{if(!on||touch)return;if(e.button===0)firing=true;if(e.button===2)aim(true)});
+addEventListener('mouseup',e=>{if(touch)return;if(e.button===0)firing=false;if(e.button===2)aim(false)});
+addEventListener('contextmenu',e=>e.preventDefault());
+addEventListener('resize',()=>{cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();ren.setSize(innerWidth,innerHeight)});
+let touch=false,mv=null,lk=null,mf=0,mr=0;
+addEventListener('touchstart',()=>{touch=true;document.querySelectorAll('.tb').forEach(b=>b.style.display='block')},{once:true});
+ren.domElement.addEventListener('pointerdown',e=>{if(e.pointerType!=='touch')return;const t={id:e.pointerId,x:e.clientX,y:e.clientY};if(e.clientX<innerWidth/2)mv=t;else lk=t});
+addEventListener('pointermove',e=>{if(!on||e.pointerType!=='touch')return;
+ if(mv&&e.pointerId===mv.id){mr=Math.max(-1,Math.min(1,(e.clientX-mv.x)/50));mf=Math.max(-1,Math.min(1,(mv.y-e.clientY)/50))}
+ if(lk&&e.pointerId===lk.id){yaw-=(e.clientX-lk.x)*.005;pitch=Math.max(-1.4,Math.min(1.4,pitch-(e.clientY-lk.y)*.005));lk.x=e.clientX;lk.y=e.clientY}});
+const up=e=>{if(mv&&e.pointerId===mv.id){mv=null;mf=mr=0}if(lk&&e.pointerId===lk.id)lk=null};
+addEventListener('pointerup',up);addEventListener('pointercancel',up);
+$('fb').onpointerdown=()=>{if(on)firing=true};$('fb').onpointerup=$('fb').onpointercancel=()=>firing=false;
+$('sb').onclick=()=>{if(on)aim(!scoped)};
+let last=performance.now();
+function loop(now){
+ requestAnimationFrame(loop);
+ const dt=Math.min((now-last)/1000,.05);last=now;
+ if(on){
+  cool-=dt;
+  if(reloading>0){reloading-=dt;if(reloading<=0){reloading=0;ammo=30}}
+  yaw+=((keys.ArrowLeft?1:0)-(keys.ArrowRight?1:0))*2*dt;
+  const f=(keys.KeyW?1:0)-(keys.KeyS?1:0)+mf,r=(keys.KeyD?1:0)-(keys.KeyA?1:0)+mr,n=Math.max(1,Math.hypot(f,r)),v=(scoped?4:8)*dt/n;
+  move(cam.position,(-Math.sin(yaw)*f+Math.cos(yaw)*r)*v,(-Math.cos(yaw)*f-Math.sin(yaw)*r)*v);
+  cam.rotation.set(pitch,yaw,0);
+  gun.position.z+=(-.6-gun.position.z)*.2;
+  if(firing)shoot();
+  zone=Math.max(15,zone-dt*.7);ring.scale.set(zone,1,zone);
+  let dmg=Math.hypot(cam.position.x,cam.position.z)>zone?6*dt:0;
+  for(const e of foes){
+   const p=e.g.position,dx=cam.position.x-p.x,dz=cam.position.z-p.z,d=Math.hypot(dx,dz)||1;
+   e.g.rotation.y=Math.atan2(dx,dz);
+   const out=Math.hypot(p.x,p.z)>zone-3;
+   if(out||d>18){const l=out?Math.hypot(p.x,p.z):d;move(p,(out?-p.x:dx)/l*2.5*dt,(out?-p.z:dz)/l*2.5*dt)}
+   e.t-=dt;
+   if(e.t<0){e.t=1+Math.random();if(d<35&&sees(new THREE.Vector3(p.x,1.6,p.z),cam.position)&&Math.random()<.4){dmg+=5;tone(120,.15,.08,'sawtooth')}}
+  }
+  if(dmg){hp-=dmg;if(dmg>1)$('hurt').style.opacity=1}
+  $('hurt').style.opacity*=.92;
+  if(hp<=0&&on)end('Eliminated','You defeated '+kills+' of 15 enemies.');
+  $('hud').textContent='Health '+Math.max(0,Math.ceil(hp))+'   Ammo '+(reloading?'reloading':ammo+'/30');
+  $('top').textContent='Enemies left: '+foes.length;
+ }
+ ren.render(scene,cam);
+}
+reset();requestAnimationFrame(loop);
+</script>
+</body>
+</html>
