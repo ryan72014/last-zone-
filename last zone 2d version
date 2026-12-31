@@ -1,0 +1,160 @@
+"""LAST ZONE - a small battle royale. Uses only built-in Python (tkinter).
+Move: W A S D or arrow keys | Aim: mouse | Shoot: hold left click | Restart: R
+"""
+import math
+import random
+import tkinter as tk
+
+W, H = 900, 650
+BOTS = 9
+
+
+class Fighter:
+    def __init__(self, x, y, color, is_player=False):
+        self.x, self.y = x, y
+        self.color = color
+        self.is_player = is_player
+        self.hp = 100
+        self.cooldown = 0
+
+
+class Game:
+    def __init__(self, root):
+        self.root = root
+        self.canvas = tk.Canvas(root, width=W, height=H, bg="#1e3d2b")
+        self.canvas.pack()
+        self.keys = set()
+        self.mouse = (W / 2, H / 2)
+        self.firing = False
+        root.bind("<KeyPress>", self.key_down)
+        root.bind("<KeyRelease>", lambda e: self.keys.discard(e.keysym.lower()))
+        self.canvas.bind("<Motion>", self.move_mouse)
+        self.canvas.bind("<B1-Motion>", self.move_mouse)
+        self.canvas.bind("<ButtonPress-1>", lambda e: setattr(self, "firing", True))
+        self.canvas.bind("<ButtonRelease-1>", lambda e: setattr(self, "firing", False))
+        self.reset()
+        self.loop()
+
+    def reset(self):
+        self.player = Fighter(W / 2, H / 2, "#4fc3f7", True)
+        self.fighters = [self.player]
+        while len(self.fighters) <= BOTS:
+            x, y = random.randint(40, W - 40), random.randint(40, H - 40)
+            if math.dist((x, y), (W / 2, H / 2)) > 200:
+                self.fighters.append(Fighter(x, y, "#ef5350"))
+        self.bullets = []
+        self.medkits = [[random.randint(100, W - 100), random.randint(100, H - 100)]
+                        for _ in range(5)]
+        self.zone = 560.0
+        self.result = None
+
+    def key_down(self, event):
+        key = event.keysym.lower()
+        self.keys.add(key)
+        if key == "r":
+            self.reset()
+
+    def move_mouse(self, event):
+        self.mouse = (event.x, event.y)
+
+    def move(self, f, dx, dy, speed):
+        length = math.hypot(dx, dy)
+        if length:
+            f.x = min(W - 12, max(12, f.x + dx / length * speed))
+            f.y = min(H - 12, max(12, f.y + dy / length * speed))
+
+    def shoot(self, f, tx, ty, spread, delay):
+        if f.cooldown > 0:
+            return
+        angle = math.atan2(ty - f.y, tx - f.x) + random.uniform(-spread, spread)
+        self.bullets.append([f.x, f.y, math.cos(angle) * 10, math.sin(angle) * 10, f, 50])
+        f.cooldown = delay
+
+    def update(self):
+        self.zone = max(70, self.zone - 0.22)
+        p = self.player
+        k = self.keys
+        dx = bool(k & {"d", "right"}) - bool(k & {"a", "left"})
+        dy = bool(k & {"s", "down"}) - bool(k & {"w", "up"})
+        self.move(p, dx, dy, 3.6)
+        if self.firing:
+            self.shoot(p, *self.mouse, 0.03, 9)
+
+        for f in self.fighters:
+            f.cooldown -= 1
+            if math.dist((f.x, f.y), (W / 2, H / 2)) > self.zone:
+                f.hp -= 0.25
+            if f.is_player:
+                continue
+            others = [o for o in self.fighters if o is not f]
+            if not others:
+                continue
+            target = min(others, key=lambda o: math.dist((f.x, f.y), (o.x, o.y)))
+            gap = math.dist((f.x, f.y), (target.x, target.y))
+            if math.dist((f.x, f.y), (W / 2, H / 2)) > self.zone - 30:
+                self.move(f, W / 2 - f.x, H / 2 - f.y, 2.4)
+            elif gap > 180:
+                self.move(f, target.x - f.x, target.y - f.y, 1.8)
+            else:
+                self.move(f, -(target.y - f.y), target.x - f.x, 1.5)
+            if gap < 300:
+                self.shoot(f, target.x, target.y, 0.15, 30)
+
+        alive_bullets = []
+        for b in self.bullets:
+            b[0] += b[2]
+            b[1] += b[3]
+            b[5] -= 1
+            hit = next((f for f in self.fighters
+                        if f is not b[4] and math.dist((b[0], b[1]), (f.x, f.y)) < 13), None)
+            if hit:
+                hit.hp -= 12
+            elif b[5] > 0:
+                alive_bullets.append(b)
+        self.bullets = alive_bullets
+
+        for m in self.medkits[:]:
+            if p.hp < 100 and math.dist((p.x, p.y), m) < 20:
+                p.hp = min(100, p.hp + 40)
+                self.medkits.remove(m)
+
+        self.fighters = [f for f in self.fighters if f.hp > 0]
+        if p.hp <= 0:
+            self.result = "GAME OVER"
+        elif len(self.fighters) == 1:
+            self.result = "YOU WIN!"
+
+    def draw(self):
+        c = self.canvas
+        c.delete("all")
+        z = self.zone
+        c.create_oval(W / 2 - z, H / 2 - z, W / 2 + z, H / 2 + z,
+                      outline="#b388ff", width=4)
+        for x, y in self.medkits:
+            c.create_rectangle(x - 9, y - 9, x + 9, y + 9, fill="white")
+            c.create_text(x, y, text="+", fill="red", font=("Arial", 14, "bold"))
+        for b in self.bullets:
+            c.create_oval(b[0] - 3, b[1] - 3, b[0] + 3, b[1] + 3, fill="yellow")
+        for f in self.fighters:
+            c.create_oval(f.x - 12, f.y - 12, f.x + 12, f.y + 12, fill=f.color)
+            c.create_rectangle(f.x - 15, f.y - 22, f.x - 15 + 30 * max(f.hp, 0) / 100,
+                               f.y - 18, fill="#76ff03", width=0)
+        c.create_text(12, 12, anchor="nw", fill="white", font=("Arial", 14, "bold"),
+                      text=f"HP: {max(0, int(self.player.hp))}   Alive: {len(self.fighters)}")
+        if self.result:
+            c.create_text(W / 2, H / 2, text=f"{self.result}\nPress R to play again",
+                          fill="white", font=("Arial", 30, "bold"), justify="center")
+
+    def loop(self):
+        if not self.result:
+            self.update()
+        self.draw()
+        self.root.after(30, self.loop)
+
+
+if __name__ == "__main__":
+    window = tk.Tk()
+    window.title("Last Zone")
+    window.resizable(False, False)
+    Game(window)
+    window.mainloop()
